@@ -4,11 +4,19 @@ import { fileURLToPath } from 'node:url'
 
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const appDir = resolve(scriptDir, '..')
-const defaultSource = resolve(appDir, '..', 'Data', 'maxi_products_all.csv')
-const defaultTarget = resolve(appDir, 'public', 'data', 'products.json')
+const dataDir = resolve(appDir, '..', 'Data')
+const publicDataDir = resolve(appDir, 'public', 'data')
 
-const sourcePath = resolve(process.argv[2] ?? defaultSource)
-const targetPath = resolve(process.argv[3] ?? defaultTarget)
+const defaultDatasets = [
+  {
+    source: resolve(dataDir, 'magnit_products_uritskogo50.csv'),
+    target: resolve(publicDataDir, 'products-magnit.json')
+  },
+  {
+    source: resolve(dataDir, 'maxi_products_all.csv'),
+    target: resolve(publicDataDir, 'products-maxi.json')
+  }
+]
 
 function parseCsv(text) {
   const rows = []
@@ -58,10 +66,6 @@ function parseCsv(text) {
   return rows
 }
 
-const csv = readFileSync(sourcePath, 'utf8')
-const [headerRow, ...dataRows] = parseCsv(csv)
-const headers = headerRow.map(name => name.trim())
-
 const requiredColumns = [
   'product',
   'category',
@@ -76,61 +80,84 @@ const requiredColumns = [
   'image',
 ]
 
-for (const column of requiredColumns) {
-  if (!headers.includes(column)) {
-    throw new Error(`В CSV не найдена колонка "${column}"`)
-  }
-}
+function buildDataset(sourcePath, targetPath) {
+  const csv = readFileSync(sourcePath, 'utf8')
+  const [headerRow, ...dataRows] = parseCsv(csv)
+  const headers = headerRow.map(name => name.trim())
 
-const indexByColumn = Object.fromEntries(
-  headers.map((name, index) => [name, index])
-)
-
-const products = []
-let skipped = 0
-
-for (const row of dataRows) {
-  if (row.length === 1 && row[0].trim() === '') continue
-
-  const get = column => (row[indexByColumn[column]] ?? '').trim()
-  const product = get('product')
-  const price = Number(get('price'))
-  const pricePerUnit = Number(get('price_per_unit'))
-  const quantity = Number(get('quantity'))
-  const categoryId = Number(get('category_id'))
-
-  if (
-    !product ||
-    !Number.isFinite(price) ||
-    !Number.isFinite(pricePerUnit)
-  ) {
-    skipped += 1
-    continue
+  for (const column of requiredColumns) {
+    if (!headers.includes(column)) {
+      throw new Error(`В CSV не найдена колонка "${column}"`)
+    }
   }
 
-  products.push({
-    id: products.length + 1,
-    product,
-    category: get('category'),
-    subcategory: get('subcategory'),
-    category_id: Number.isFinite(categoryId) ? categoryId : 0,
-    price,
-    price_type: get('price_type'),
-    quantity: Number.isFinite(quantity) ? quantity : 1,
-    quantity_unit: get('quantity_unit'),
-    price_per_unit: pricePerUnit,
-    comparison_unit: get('comparison_unit'),
-    image: get('image'),
-  })
+  const indexByColumn = Object.fromEntries(
+    headers.map((name, index) => [name, index])
+  )
+
+  const products = []
+  let skipped = 0
+
+  for (const row of dataRows) {
+    if (row.length === 1 && row[0].trim() === '') continue
+
+    const get = column => (row[indexByColumn[column]] ?? '').trim()
+    const product = get('product')
+    const price = Number(get('price'))
+    const pricePerUnit = Number(get('price_per_unit'))
+    const quantity = Number(get('quantity'))
+    const categoryId = Number(get('category_id'))
+    const rawProductId = get('product_id')
+    const sourceProductId = rawProductId === '' ? NaN : Number(rawProductId)
+
+    if (
+      !product ||
+      !Number.isFinite(price) ||
+      !Number.isFinite(pricePerUnit)
+    ) {
+      skipped += 1
+      continue
+    }
+
+    products.push({
+      id: Number.isFinite(sourceProductId)
+        ? sourceProductId
+        : products.length + 1,
+      product,
+      category: get('category'),
+      subcategory: get('subcategory'),
+      category_id: Number.isFinite(categoryId) ? categoryId : 0,
+      price,
+      price_type: get('price_type'),
+      quantity: Number.isFinite(quantity) ? quantity : 1,
+      quantity_unit: get('quantity_unit'),
+      price_per_unit: pricePerUnit,
+      comparison_unit: get('comparison_unit'),
+      image: get('image'),
+    })
+  }
+
+  mkdirSync(dirname(targetPath), { recursive: true })
+  writeFileSync(targetPath, JSON.stringify(products), 'utf8')
+
+  const categories = new Set(products.map(product => product.category))
+
+  console.log(`Источник: ${sourcePath}`)
+  console.log(`Файл: ${targetPath}`)
+  console.log(
+    `Товаров: ${products.length}, категорий: ${categories.size}, пропущено строк: ${skipped}`
+  )
 }
 
-mkdirSync(dirname(targetPath), { recursive: true })
-writeFileSync(targetPath, JSON.stringify(products), 'utf8')
+const [sourceArg, targetArg] = process.argv.slice(2)
 
-const categories = new Set(products.map(product => product.category))
-
-console.log(`Источник: ${sourcePath}`)
-console.log(`Файл: ${targetPath}`)
-console.log(
-  `Товаров: ${products.length}, категорий: ${categories.size}, пропущено строк: ${skipped}`
-)
+if (sourceArg) {
+  buildDataset(
+    resolve(sourceArg),
+    resolve(targetArg ?? defaultDatasets[0].target)
+  )
+} else {
+  for (const dataset of defaultDatasets) {
+    buildDataset(dataset.source, dataset.target)
+  }
+}
